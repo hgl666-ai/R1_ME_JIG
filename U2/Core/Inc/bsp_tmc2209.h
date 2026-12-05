@@ -213,6 +213,14 @@ uint8_t  BSP_TMC_ReadReg(uint8_t reg, uint32_t *val);
 /** @brief 写 + 读回校验 (最多重试 3 次), 1=一致 */
 uint8_t  BSP_TMC_WriteRegVerified(uint8_t reg, uint32_t val, uint32_t *readback);
 
+/** @brief 驱动输出级开/关（脱机用）
+  * @param en 1 = 使能（CHOPCONF.toff=3，线圈通电）
+  *           0 = 脱机（CHOPCONF.toff=0，输出级关断，线圈无电流）
+  * @retval 1=写入成功 0=UART 失败
+  * @note  ！！本板 ENN 硬件接地，无法用引脚脱机，只能走这个寄存器方式。
+  *         效果与 M1 的"拉高 EN 引脚"等价。 */
+uint8_t BSP_TMC_SetDriverEnabled(uint8_t en);
+
 /** @brief 写入本板默认配置 (GCONF/IHOLD_IRUN/TPOWERDOWN/CHOPCONF/PWMCONF)
  *         GCONF 只校验 pdn_disable/mstep_reg_select/multistep_filt 三位;
  *         IHOLD_IRUN/TPOWERDOWN 为只写寄存器, 不做读回校验。

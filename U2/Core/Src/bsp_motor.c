@@ -11,6 +11,7 @@
   */
 
 #include "bsp_motor.h"
+#include "bsp_tmc2209.h"
 
 /*===== 硬件绑定 =====*/
 #define MOTOR_TIM               TIM3
@@ -33,6 +34,12 @@ static volatile uint32_t s_target     = 0;
 static volatile uint32_t s_done       = 0;
 static volatile uint16_t s_ramp       = 0;      /* 加减速段步数, 0=匀速 (最大 MOTOR_RAMP_STEPS=800, 不能是 uint8) */
 static volatile uint16_t s_arr_start  = 0;
+
+/* 空闲脱机：到位后延时 MOTOR_IDLE_OFF_MS 再把 TMC 输出级关掉（toff=0）。
+ * 本板 ENN 接地，只能走寄存器；效果与 M1 拉高 EN 等价。 */
+static volatile uint8_t  s_idle_pending = 0u;
+static volatile uint32_t s_idle_at      = 0u;
+static volatile uint8_t  s_hold_en      = 0u;   /* 1 = 抑制自动脱机 */
 static volatile int32_t  s_arr_delta  = 0;      /* 每步 ARR 增量, 8 位小数 */
 
 /* 步数上限: 防止上层传进来一个把 int32 距离量撑爆的值 (20kHz 下 1e8 步 ≈ 83 分钟) */
@@ -72,6 +79,10 @@ static void motor_stop_hw(void)
     MOTOR_TIM->CR1  &= ~TIM_CR1_CEN;
     MOTOR_TIM->SR    = 0;
     s_busy = 0;
+
+    /* 不立即脱机：转子有惯性，先保持 IHOLD 让它收住，延时后再断（见 BSP_Motor_Poll） */
+    s_idle_at      = HAL_GetTick() + MOTOR_IDLE_OFF_MS;
+    s_idle_pending = 1u;
 }
 
 /*==============================================================================
@@ -176,6 +187,10 @@ uint8_t BSP_Motor_Move(uint8_t dir, uint32_t steps, uint32_t freq_hz)
         return 0u;
     }
 
+    /* 新运动：取消还没执行的脱机，并确保驱动已通电 */
+    s_idle_pending = 0u;
+    (void)BSP_TMC_SetDriverEnabled(1u);
+
     /* 方向先建立, TMC2209 要求 DIR 相对 STEP 上升沿有建立时间 */
     HAL_GPIO_WritePin(MOTOR_DIR_GPIO_PORT, MOTOR_DIR_GPIO_PIN,
                       (dir == MOTOR_DIR_CW) ? GPIO_PIN_RESET : GPIO_PIN_SET);
@@ -192,6 +207,7 @@ uint8_t BSP_Motor_Move(uint8_t dir, uint32_t steps, uint32_t freq_hz)
         arr_start = arr_target;
     }
 
+#if (MOTOR_RAMP_ENABLE != 0)
     /* 加减速段长度: 不超过总步数的一半 */
     ramp = steps / 2u;
     if (ramp > MOTOR_RAMP_STEPS) {
@@ -201,6 +217,12 @@ uint8_t BSP_Motor_Move(uint8_t dir, uint32_t steps, uint32_t freq_hz)
         ramp = 0u;
         arr_start = arr_target;
     }
+#else
+    /* 恒速模式（同 M1）：本治具只转 2~3 圈、频率不高，梯形还没加速到位就要减速，
+     * 加减速除了把单次测试从 2.5 秒拖到 5.3 秒以外没有收益。 */
+    ramp      = 0u;
+    arr_start = arr_target;
+#endif
 
     __disable_irq();
 
@@ -261,4 +283,37 @@ uint32_t BSP_Motor_GetTarget(void)
 uint32_t BSP_Motor_GetTickHz(void)
 {
     return MOTOR_TIM_TICK_HZ;
+}
+
+/*==============================================================================
+ * 空闲脱机 / 使能
+ *============================================================================*/
+void BSP_Motor_SetEnable(uint8_t en)
+{
+    s_idle_pending = 0u;
+    (void)BSP_TMC_SetDriverEnabled((en != 0u) ? 1u : 0u);
+}
+
+void BSP_Motor_HoldEnable(uint8_t hold)
+{
+    s_hold_en = (hold != 0u) ? 1u : 0u;
+    if (s_hold_en != 0u) {
+        s_idle_pending = 0u;
+    }
+}
+
+void BSP_Motor_Poll(void)
+{
+    if (s_idle_pending == 0u) {
+        return;
+    }
+    if (s_hold_en != 0u) {
+        return;
+    }
+    if ((int32_t)(HAL_GetTick() - s_idle_at) < 0) {
+        return;                                 /* 还没到点 */
+    }
+
+    s_idle_pending = 0u;
+    (void)BSP_TMC_SetDriverEnabled(0u);         /* toff=0 -> 线圈断电 */
 }

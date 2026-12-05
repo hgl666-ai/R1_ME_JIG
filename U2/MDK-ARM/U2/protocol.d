@@ -35,6 +35,7 @@ u2\protocol.o: ../Drivers/STM32F1xx_HAL_Driver/Inc/stm32f1xx_hal_pcd_ex.h
 u2\protocol.o: ../Core/Inc/protocol_frame.h
 u2\protocol.o: ../Core/Inc/bsp_motor.h
 u2\protocol.o: ../Core/Inc/bsp_adc.h
+u2\protocol.o: ../Core/Inc/bsp_encoder.h
 u2\protocol.o: ../Core/Inc/bsp_tmc2209.h
 u2\protocol.o: ../Core/Inc/link_u3.h
 u2\protocol.o: ../Core/Inc/link_proto.h

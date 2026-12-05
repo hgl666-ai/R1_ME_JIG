@@ -32,6 +32,20 @@
 #define MOTOR_RAMP_STEPS    800u      /* 加速段/减速段步数上限 (实际会按总步数对折) */
 #define MOTOR_RAMP_MIN_STEPS 4u       /* 总步数小于 2*该值时不做加减速 */
 
+/* 加减速开关（与 M1 治具一致）：
+ *   0 = 全程恒速（默认）。本治具只转 2~3 圈，梯形还没加速到位就要减速，
+ *       加减速只会把单次测试从约 2.5 秒拖到 5.3 秒。
+ *   1 = 启用梯形加减速，仅在长行程/高速时才需要。
+ * 注意：恒速模式是从静止直接跳到目标频率硬启动。若换更大负载或更高频率，
+ *       需先确认不丢步（用 0x0012 查已走步数是否等于目标步数）。 */
+#define MOTOR_RAMP_ENABLE   0
+
+/*===== 空闲脱机 =====
+ * 本板 TMC2209 的 ENN 在硬件上接地，没有引脚可拉，所以"脱机"改用
+ * CHOPCONF.toff=0 关断输出级（效果等价于 M1 拉高 EN）。
+ * 到位后先保持 MOTOR_IDLE_OFF_MS 毫秒（让转子收住），再由 BSP_Motor_Poll 脱机。 */
+#define MOTOR_IDLE_OFF_MS   10u
+
 /*===== API =====*/
 
 /** @brief 配置 TIM3_CH4 为 STEP 脉冲源并打开更新中断。上电调用一次。 */
@@ -60,5 +74,15 @@ uint32_t BSP_Motor_GetTarget(void);
 
 /** @brief 当前实际使用的 TIM3 计数时钟 (Hz), 供上层换算 */
 uint32_t BSP_Motor_GetTickHz(void);
+
+/** @brief 立即使能/脱机驱动输出级 (1=通电 0=脱机) */
+void     BSP_Motor_SetEnable(uint8_t en);
+
+/** @brief 临时抑制空闲脱机 (1=保持通电, 0=恢复自动脱机)
+  *        多段连续动作之间用，避免中途断力矩导致轴漂移 */
+void     BSP_Motor_HoldEnable(uint8_t hold);
+
+/** @brief 空闲维护：到位延时到点后执行脱机。需在主循环里周期调用 */
+void     BSP_Motor_Poll(void);
 
 #endif /* __BSP_MOTOR_H */

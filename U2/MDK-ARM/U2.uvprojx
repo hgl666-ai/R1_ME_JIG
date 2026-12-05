@@ -1310,6 +1310,11 @@
               <FilePath>../Core/Src/bsp_adc.c</FilePath>
             </File>
             <File>
+              <FileName>bsp_encoder.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/bsp_encoder.c</FilePath>
+            </File>
+            <File>
               <FileName>bsp_tmc2209.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/bsp_tmc2209.c</FilePath>

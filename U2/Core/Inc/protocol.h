@@ -26,6 +26,22 @@
 #define PROTO_CMD_CROSS_CHECK     0x0021u   /* U2/U3 交叉校验: 拉 U3 快照并比对 */
 #define PROTO_CMD_MRE_PEAK        0x0022u
 #define PROTO_CMD_WAVE_CAP        0x0023u   /* 波形抓取：一次传回 120 点原始值 */
+#define PROTO_CMD_BOARD_READY     0x0024u   /* 主动上报：新板已上电就绪（seq=0, LEN=0） */
+
+/*===== 板子就绪的判定（靠 MRE 的直流电平）=====
+ * 实测：DUT 未上电   MRE = 1.45~1.55 V
+ *       DUT 上电静止 MRE = 2.60~2.70 V
+ * 取 2.20 V 作"已上电"门槛、1.90 V 作"已掉电"门槛，中间 300mV 迟滞。
+ * 上电后需稳定 PROTO_READY_ON_MS 才上报；掉电需稳定 PROTO_READY_OFF_MS
+ * 才重新武装（运动中不判，运动结束重新计时），避免转轴时信号扫过阈值误报。
+ *
+ * OFF_MS 取 1400ms 是按流水线节拍定的：
+ *   转轴时信号扫一圈 0.8s，低于 LOW 的最长连续时间约 0.46s，远小于 1400ms，
+ *   所以测试过程中不会误re-arm；而拔板到下一块板到位通常 1~2s，1400ms 够用。 */
+#define PROTO_READY_MV_HIGH      2200u
+#define PROTO_READY_MV_LOW       1900u
+#define PROTO_READY_ON_MS        300u
+#define PROTO_READY_OFF_MS       1400u
 
 /*===== 波形抓取命令的 mode =====*/
 #define PROTO_WAVE_MODE_STATIC    0u    /* 不转，抓 120 点静态波形（看噪声底） */
@@ -43,13 +59,22 @@
  * 0 = 未标定, 跳过周期判定。
  * 标定方法: 发 mode=02 转一圈, 读到的 edge_count 就是 N (连测三次确认)。
  * 填好之后: mode=02 转 1 圈要求 edge==N, mode=03 转 3 圈要求 edge==3N。 */
+/*===== 角度法判据（移植自 M1 U2）=====
+ * AS5600 模拟输出在一个机械周期内单调爬升 0->VDD 再回绕，所以可以"展开"成
+ * 连续的总转角，再与电机净步数换算的期望转角比。比值在 ±ENC_TOL_PCT(20%) 内
+ * 认为编码器正常。这是主判据，取代原来的"数上升沿"。
+ *
+ * 幅度判据（下面的 MIN_CEIL / PP_MIN / LO / HI）降级为诊断参考，默认关闭，
+ * 因为角度法已经覆盖了"没信号 / 卡死"的情况，再叠加容易互相打架。 */
+#define PROTO_MRE_ENC_ENABLE      1u    /* 1 = 用角度法判定 */
+
 /*===== 整圈最低值的上限 (信号必须扫得下去) =====
  * 2026-11-13 实测:
  *   装磁编码器  peak_min = 0 / 0        (信号被钳到 0, 说明真的在扫)
  *   拆磁编码器  peak_min = 1678 / 1764  (困在高位, 不扫)
  * 差 1678 LSB, 两边都极稳。取 800 作门槛。
  * 0 = 关闭这条判据。 */
-#define PROTO_MRE_PEAK_MIN_CEIL   800u
+#define PROTO_MRE_PEAK_MIN_CEIL   0u    /* 0 = 关闭（改由角度法判定） */
 
 /*===== 峰峰值下限 (信号必须扫得开) =====
  * 2026-11-13 15 组实测:
@@ -58,7 +83,7 @@
  * 两者不重叠。门槛取两侧中点的低位 1600, 保证好板和坏件各留 500 左右余量。
  * 这条还能顺带抓住信号被卡死在某个值的坏件(卡死时峰峰值接近 0)。
  * 0 = 关闭这条判据。 */
-#define PROTO_MRE_PP_MIN          1600u
+#define PROTO_MRE_PP_MIN          0u    /* 0 = 关闭（改由角度法判定） */
 
 /*===== 周期数判据 =====
  * N = 编码器一圈的周期数（极对数），2026-11-13 标定为 2。
@@ -67,7 +92,7 @@
  * TOL 取 1: 接受 5~7。注意 20 次实测里有 5 次落在 4 或 8（见下方记录），
  * 这些会被判 FAIL —— 这是已知的误判来源，要压下去得先解决边沿计数的稳定性。
  * 判别力仍然够: 极对数 1 给 3、极对数 3 给 9, 都在 4~8 之外。 */
-#define PROTO_MRE_EDGE_PER_REV    2u
+#define PROTO_MRE_EDGE_PER_REV    0u    /* 0 = 关闭（改由角度法判定） */
 #define PROTO_MRE_EDGE_TOL        1u
 
 /*===== MRE_PEAK 请求里的 mode =====*/

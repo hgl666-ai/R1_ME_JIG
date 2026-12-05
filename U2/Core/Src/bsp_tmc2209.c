@@ -20,6 +20,9 @@ extern UART_HandleTypeDef huart3;
 
 #define TMC_UART            USART3
 #define TMC_TX_TIMEOUT_MS   20u
+
+/* 最近一次写入的 CHOPCONF，脱机时把 toff 改成 0 再写回 */
+static uint32_t s_chopconf = 0u;
 #define TMC_RX_TIMEOUT_MS   20u
 #define TMC_INIT_TRIES      3u
 #define TMC_RETRY_DELAY_MS  50u
@@ -303,6 +306,7 @@ uint8_t BSP_TMC_SetDefaults(void)
     if (!BSP_TMC_WriteRegVerified(TMC2209_REG_CHOPCONF, chop.raw, &rb)) {
         ok = 0;
     }
+    s_chopconf = chop.raw;      /* 留一份，脱机/使能时改 toff 用 */
 
     /*--- PWMCONF (StealthChop2 自动标定) ---*/
     pwm.raw = 0;
@@ -338,6 +342,20 @@ void BSP_TMC_Init(void)
         }
         HAL_Delay(TMC_RETRY_DELAY_MS);
     }
+}
+
+uint8_t BSP_TMC_SetDriverEnabled(uint8_t en)
+{
+    uint32_t v;
+
+    if (s_chopconf == 0u) {
+        return 0u;              /* 还没配置过，不做 */
+    }
+
+    v  = s_chopconf & ~((uint32_t)0x0Fu);       /* 清 toff[3:0] */
+    v |= (en != 0u) ? 3u : 0u;                  /* toff=3 正常 / toff=0 关断 */
+
+    return BSP_TMC_WriteReg(TMC2209_REG_CHOPCONF, v);
 }
 
 uint8_t BSP_TMC_IsReady(void)

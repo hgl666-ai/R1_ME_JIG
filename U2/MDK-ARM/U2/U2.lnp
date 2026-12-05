@@ -34,6 +34,7 @@
 "u2\usbd_cdc.o"
 "u2\bsp_motor.o"
 "u2\bsp_adc.o"
+"u2\bsp_encoder.o"
 "u2\bsp_tmc2209.o"
 "u2\protocol_frame.o"
 "u2\protocol.o"

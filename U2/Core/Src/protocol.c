@@ -9,6 +9,7 @@
 #include "protocol_frame.h"
 #include "bsp_motor.h"
 #include "bsp_adc.h"
+#include "bsp_encoder.h"
 #include "bsp_tmc2209.h"
 #include "link_u3.h"
 #include "usbd_cdc_if.h"
@@ -88,6 +89,22 @@ static void proto_send(uint16_t cmd, uint16_t seq, const uint8_t *data, uint16_t
  * 执行一段运动并阻塞等待它走完
  * @retval 1=正常走完 0=启动失败或超时(内部已停电机)
  *============================================================================*/
+/* 上次采编码器时的累计样本数, 用来"每满一个统计窗口取一个点" */
+static uint32_t s_enc_seen_total = 0u;
+
+/* 每来一个新窗口就给编码器模块喂一个点（窗口 10.75ms, 4000Hz 时约 55 counts,
+ * 远小于 ENC_WRAP_HALF(2048), 不会误判回绕） */
+static void mre_poll_encoder(void)
+{
+    BSP_ADC_Snapshot_t s;
+
+    BSP_ADC_GetSnapshot(&s);
+    if (s.total_samples != s_enc_seen_total) {
+        s_enc_seen_total = s.total_samples;
+        ENC_CaptureSample(s.mre_last);
+    }
+}
+
 static uint8_t mre_move_wait(uint8_t dir, uint32_t steps, uint32_t freq)
 {
     uint32_t t_ms;
@@ -102,11 +119,13 @@ static uint8_t mre_move_wait(uint8_t dir, uint32_t steps, uint32_t freq)
     t0 = HAL_GetTick();
 
     while (BSP_Motor_IsBusy()) {
+        mre_poll_encoder();
         if ((HAL_GetTick() - t0) > t_ms) {
             BSP_Motor_Stop();
             return 0u;
         }
     }
+    mre_poll_encoder();     /* 补最后一个点 */
     return 1u;
 }
 
@@ -198,6 +217,8 @@ static void proto_dispatch(uint16_t cmd, uint16_t seq, const uint8_t *data, uint
         uint8_t  status = PROTO_ST_OK;
         uint8_t  measured = 0u;     /* 1 = 已经取到数据, 需要判定 */
         uint8_t  revs = 1u;         /* 本次动作应走的圈数, 用于周期数判定 */
+        BSP_ADC_Snapshot_t snap_dummy;
+        const ENC_Stats_t *enc = NULL;
 
         if ((len != 1u) && (len != 7u)) {
             status = PROTO_ST_ERR_PARAM;
@@ -221,6 +242,10 @@ static void proto_dispatch(uint16_t cmd, uint16_t seq, const uint8_t *data, uint
                     uint8_t ok;
 
                     BSP_ADC_GetPeak(NULL, NULL, NULL, NULL, 1u);   /* 清零 */
+                    BSP_ADC_GetSnapshot(&snap_dummy);              /* 让 seen_total 同步 */
+                    s_enc_seen_total = snap_dummy.total_samples;
+                    ENC_CaptureBegin();
+                    BSP_Motor_HoldEnable(1u);      /* 多段动作期间不断力矩 */
 
                     if (mode == PROTO_MRE_PEAK_MODE_SELFTEST) {
                         /* 单圈: 正转 1 圈 */
@@ -238,8 +263,17 @@ static void proto_dispatch(uint16_t cmd, uint16_t seq, const uint8_t *data, uint
                         }
                     }
 
+                    BSP_Motor_HoldEnable(0u);      /* 恢复自动脱机 */
                     HAL_Delay(25u);     /* 等最后一个采样窗口算完, 尾部不丢 */
                     BSP_ADC_GetPeak(&pmn, &pmx, &pcnt, &pedge, 0u);
+
+                    /* 角度法：净位移 = 正转 - 反转 = steps（两种模式都是 steps） */
+                    {   BSP_ADC_Snapshot_t s2;
+                        BSP_ADC_GetSnapshot(&s2);
+                        ENC_CaptureSample(s2.mre_last);
+                    }
+                    ENC_CaptureEnd(steps);
+                    enc = ENC_GetStats();
                     measured = 1u;
 
                     if (ok == 0u) {
@@ -258,7 +292,14 @@ static void proto_dispatch(uint16_t cmd, uint16_t seq, const uint8_t *data, uint
         /* 判定 (三条互相独立, 任一条触发即不合格; 阈值 0 表示关闭该条) */
         if ((measured != 0u) && (status == PROTO_ST_OK) && (pcnt != 0u)) {
 
-            if ((PROTO_MRE_PEAK_MIN_CEIL > 0u) && (pmn > PROTO_MRE_PEAK_MIN_CEIL)) {
+            if ((PROTO_MRE_ENC_ENABLE > 0u) && (enc != NULL)) {
+                /* 角度法：累计转角必须和电机净步数换算的期望值对上（±20%） */
+                if ((enc->flags & ENC_FLAG_VALID) == 0u) {
+                    status = PROTO_ST_ERR_TEST;         /* 采样不足 */
+                } else if ((enc->flags & ENC_FLAG_ROT_OK) == 0u) {
+                    status = PROTO_ST_ERR_TEST;         /* 转角比值超差 */
+                }
+            } else if ((PROTO_MRE_PEAK_MIN_CEIL > 0u) && (pmn > PROTO_MRE_PEAK_MIN_CEIL)) {
                 status = PROTO_ST_ERR_TEST;             /* 整圈最低值太高 -> 信号没扫下去 */
             } else if ((PROTO_MRE_PEAK_LO > 0u) && (pmn < PROTO_MRE_PEAK_LO)) {
                 status = PROTO_ST_ERR_TEST;             /* 整圈最低值过低 */
@@ -283,6 +324,16 @@ static void proto_dispatch(uint16_t cmd, uint16_t seq, const uint8_t *data, uint
         put_u16(&s_payload[n], pmx);   n += 2u;
         put_u16(&s_payload[n], pedge); n += 2u;
         put_u32(&s_payload[n], pcnt);  n += 4u;
+        /* 角度法诊断 (7 字节) */
+        if (enc != NULL) {
+            put_u16(&s_payload[n], enc->ratio);  n += 2u;
+            put_u32(&s_payload[n], (uint32_t)enc->total); n += 4u;
+            s_payload[n++] = enc->flags;
+        } else {
+            put_u16(&s_payload[n], 0u);  n += 2u;
+            put_u32(&s_payload[n], 0u);  n += 4u;
+            s_payload[n++] = 0u;
+        }
         proto_send(cmd, seq, s_payload, n);
         break;
     }
@@ -496,6 +547,56 @@ void PROTO_PushRx(const uint8_t *buf, uint16_t len)
     }
 }
 
+/*==============================================================================
+ * 板子就绪主动上报 (0x0024)
+ *
+ * 状态机:
+ *   低电平带 -> 高电平带，稳定 ON_MS  -> 上报一次（s_ready_reported=1）
+ *   高电平带 -> 低电平带，稳定 OFF_MS -> 重新武装（等下一次上线）
+ * 迟滞带内保持原状态，不动作；电机运动期间不判，并把计时重置，
+ * 避免转轴时 MRE 扫过整个量程造成误触发。
+ *============================================================================*/
+static uint8_t  s_ready_reported = 0u;   /* 1 = 已上报过，等掉电再武装 */
+static uint8_t  s_ready_high     = 0u;   /* 当前所处电平带 */
+static uint32_t s_ready_since    = 0u;   /* 进入当前电平带的时间 */
+
+static void proto_poll_ready(void)
+{
+    BSP_ADC_Snapshot_t s;
+    uint8_t  high;
+    uint32_t dur;
+
+    if (BSP_Motor_IsBusy()) {
+        s_ready_since = HAL_GetTick();      /* 运动中不判，且重新计时 */
+        return;
+    }
+
+    BSP_ADC_GetSnapshot(&s);
+
+    if (s.mre_mv >= PROTO_READY_MV_HIGH) {
+        high = 1u;
+    } else if (s.mre_mv <= PROTO_READY_MV_LOW) {
+        high = 0u;
+    } else {
+        return;                             /* 迟滞带，保持原状态 */
+    }
+
+    if (high != s_ready_high) {
+        s_ready_high  = high;
+        s_ready_since = HAL_GetTick();
+        return;
+    }
+
+    dur = HAL_GetTick() - s_ready_since;
+
+    if ((high != 0u) && (s_ready_reported == 0u) && (dur >= PROTO_READY_ON_MS)) {
+        s_ready_reported = 1u;
+        proto_send(PROTO_CMD_BOARD_READY, 0u, NULL, 0u);    /* seq=0, LEN=0 */
+    } else if ((high == 0u) && (s_ready_reported != 0u) && (dur >= PROTO_READY_OFF_MS)) {
+        s_ready_reported = 0u;              /* 掉电够久，重新武装 */
+    }
+}
+
 void PROTO_Run(void)
 {
     uint8_t b;
@@ -505,6 +606,8 @@ void PROTO_Run(void)
         s_ring_tail = (uint16_t)((s_ring_tail + 1u) % PROTO_RX_RING_SIZE);
         proto_feed(b);
     }
+
+    proto_poll_ready();         /* 新板就绪 -> 主动上报 0x0024 */
 }
 
 uint16_t PROTO_RxPending(void)

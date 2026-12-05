@@ -23,12 +23,15 @@ EXPECT = {
     0x0012: (0, 10),
     0x0020: (0, 22),
     0x0021: (0, 44),
-    0x0022: ((1, 7), 11),   # 短格式 LEN=1, 长格式 LEN=7
+    0x0022: ((1, 7), 18),
+    0x0023: (1, "var"),
+    0x0024: (0, 0),         # 主动上报: seq=0 LEN=0, 板->PC, 无需请求
     0x0101: (0, 8),
     0x0102: (0, 22),
 }
 
 CMD_NAME = {
+    0x0024: 'BOARD_READY',
     0x0001: 'PING', 0x0002: 'GET_VERSION', 0x0010: 'MOTOR_MOVE',
     0x0011: 'MOTOR_STOP', 0x0012: 'MOTOR_STATUS', 0x0020: 'MRE_QUERY',
     0x0021: 'CROSS_CHECK', 0x0022: 'MRE_PEAK', 0x0101: 'LINK_PING', 0x0102: 'LINK_GET_SNAP',
@@ -68,6 +71,13 @@ def check(buf, hint):
     req, ack = EXPECT[cmd]
     req_ok = (ln in req) if isinstance(req, tuple) else (ln == req)
     req_txt = ('/'.join(str(x) for x in req) if isinstance(req, tuple) else str(req))
+
+    if ack == 'var':
+        if ln == req:                      # LEN=1 是请求
+            return True, 'REQ LEN= 1 CRC ok'
+        if ln >= 2 and (ln - 2) % 2 == 0:  # 应答 = 2 + 2*n
+            return True, 'ACK LEN=%d (可变) CRC ok' % ln
+        return False, '应答长度非法: %d' % ln
 
     if hint == 'ack':
         if ln != ack:

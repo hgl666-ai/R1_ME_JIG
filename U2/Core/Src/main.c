@@ -109,6 +109,10 @@ int main(void)
    *    flags.bit1 与后续诊断命令反映。 */
   BSP_TMC_Init();
 
+  /* 3b. 上电默认脱机（关断 TMC 输出级），避免空闲发热；
+   *     第一次运动时会自动重新使能。TMC 配置失败时此调用无效，退化为常通电。 */
+  BSP_Motor_SetEnable(0u);
+
   /* 4. PC 命令层 */
   PROTO_Init();
 
@@ -123,6 +127,9 @@ int main(void)
     /* USER CODE BEGIN 3 */
     /* USB 收到的字节在 CDC 中断里进环形缓冲, 这里解帧 + 处理 + 回 ACK */
     PROTO_Run();
+
+    /* 电机到位一段时间后自动脱机（关断 TMC 输出级） */
+    BSP_Motor_Poll();
   }
   /* USER CODE END 3 */
 }
